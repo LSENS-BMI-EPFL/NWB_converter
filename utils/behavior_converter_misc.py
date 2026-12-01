@@ -265,6 +265,7 @@ def get_context_timestamps_dict(timestamps_dict, nwb_trial_table):
 
     rewarded_context = []
     context_sound = []
+    block_on_off = []  # context TTL blocks, with merged blocks split (see below)
     n_context_blocks = len(context_on_off)
     for context_bloc in range(n_context_blocks):
         on_time = context_on_off[context_bloc][0]
@@ -274,7 +275,6 @@ def get_context_timestamps_dict(timestamps_dict, nwb_trial_table):
         # sanity check :
         if context_bloc == (len(context_on_off) - 1) and data_table.empty:
             print("Last context bloc has no trial skip it")
-            n_context_blocks = n_context_blocks - 1
             continue
         if len(np.unique(data_table.context.values[:])) > 1:
             print(f"Seems like there is more than one context trial in this {context_bloc} block")
@@ -282,11 +282,27 @@ def get_context_timestamps_dict(timestamps_dict, nwb_trial_table):
             print(f"n trials : {len(data_table)}")
             print(f"trial starts : {np.array(data_table.start_time)}")
             print(f"Context : {np.array(data_table.context)}")
+            # Exception: the context switch pulse is very short (~0.2 ms) and can be missed by the 5 kHz sampling,
+            # merging two blocks. Split the block at the trial TTL fall (stop_time) of the last trial before each
+            # context change, which is where the context pulse occurs. A few microseconds are added so that the
+            # trial ends strictly inside its block, as with a detected context pulse (which follows the TTL fall).
+            contexts = data_table.context.values
+            change_idx = np.where(contexts[1:] != contexts[:-1])[0]
+            split_times = [float(x) + 5e-6 for x in data_table.stop_time.values[change_idx]]
+            print(f"Missed context switch: splitting block {context_bloc} at trial TTL fall {split_times}")
+            bounds = [on_time] + split_times + [off_time]
+            run_starts = [0] + list(change_idx + 1)
+            for k, run_start in enumerate(run_starts):
+                block_on_off.append((bounds[k], bounds[k + 1]))
+                rewarded_context.append(contexts[run_start])
+                context_sound.append(data_table.context_background.values[run_start])
+            continue
+        block_on_off.append(context_on_off[context_bloc])
         rewarded_context.append(data_table.context.values[0])
         context_sound.append(data_table.context_background.values[0])
 
-    rewarded_on_off = [context_on_off[i] for i in range(n_context_blocks) if rewarded_context[i] == 1]
-    non_rewarded_on_off = [context_on_off[i] for i in range(n_context_blocks) if rewarded_context[i] == 0]
+    rewarded_on_off = [block_on_off[i] for i in range(len(block_on_off)) if rewarded_context[i] == 1]
+    non_rewarded_on_off = [block_on_off[i] for i in range(len(block_on_off)) if rewarded_context[i] == 0]
 
     context_timestamps_dict['rewarded'] = rewarded_on_off
     context_timestamps_dict['non-rewarded'] = non_rewarded_on_off
